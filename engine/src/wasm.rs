@@ -27,6 +27,7 @@ impl EngineModel {
 #[wasm_bindgen]
 pub struct CdcGame {
     game: Game,
+    initial: Game,
     seed: u64,
     models: [EngineModel; 2],
     /// 每個 slot 一顆獨立的大腦（各自的置換表與亂數），AI 對戰時雙方互不共享搜尋結果
@@ -45,11 +46,36 @@ impl CdcGame {
         let mut rng = Rng::new(s);
         let game = Game::new(&mut rng);
         CdcGame {
+            initial: game.clone(),
             game,
             seed: s,
             models: [model_a, model_b],
             brains: Vec::new(),
         }
+    }
+
+    /// 開局前套用殘局及和棋規則。空陣列沿用種子發牌、首翻定色。
+    pub fn configure(&mut self, layout: &[u8], side: u8, quiet: u16, free_chase: bool) -> bool {
+        if !self.game.moves.is_empty() || side > BLACK {
+            return false;
+        }
+        let rule = if free_chase { DrawRule::FreeChase } else { DrawRule::Standard };
+        let opening = if layout.is_empty() {
+            if quiet != 0 {
+                return false;
+            }
+            let mut game = Game::new(&mut Rng::new(self.seed));
+            game.draw_rule = rule;
+            game
+        } else if let Some(game) = Game::from_layout(layout, side, quiet, rule) {
+            game
+        } else {
+            return false;
+        };
+        self.brains.clear();
+        self.initial = opening.clone();
+        self.game = opening;
+        true
     }
 
     fn make_brain(seed: u64, slot: usize, model: EngineModel) -> Brain {
@@ -86,7 +112,7 @@ impl CdcGame {
         self.game.pos.nocap
     }
     pub fn draw_plies(&self) -> u16 {
-        DRAW_PLIES
+        self.game.draw_rule.plies()
     }
     pub fn ply(&self) -> usize {
         self.game.moves.len()
@@ -99,8 +125,11 @@ impl CdcGame {
     pub fn pool(&self) -> Vec<u8> {
         self.game.pos.pool.to_vec()
     }
-    /// 合法著法，編碼 from | to << 5（翻子 from == to）
+    /// 合法著法，編碼 from | to << 5（翻子 from == to）。終局後沒有可下的著法。
     pub fn legal_moves(&self) -> Vec<u16> {
+        if self.game.outcome() != Outcome::Ongoing {
+            return Vec::new();
+        }
         self.game.legal().iter().map(|m| m.encode()).collect()
     }
     /// 走棋；回傳翻出或吃到的子（15 = 無），非法回傳 255
@@ -132,7 +161,7 @@ impl CdcGame {
                 }
             }
             Outcome::Draw => {
-                if pos.nocap >= DRAW_PLIES {
+                if pos.nocap >= self.draw_plies() {
                     "no_progress"
                 } else {
                     "repetition"
@@ -144,10 +173,8 @@ impl CdcGame {
     /// 悔棋 n 步（重新播放）
     pub fn undo(&mut self, n: usize) {
         let keep = self.game.moves.len().saturating_sub(n);
-        let moves: Vec<Move> = self.game.moves[..keep].iter().map(|x| x.0).collect();
-        let mut rng = Rng::new(self.seed);
-        let mut g = Game::new(&mut rng);
-        for m in moves {
+        let mut g = self.initial.clone();
+        for &(m, _) in &self.game.moves[..keep] {
             g.play(m);
         }
         self.game = g;
@@ -206,6 +233,120 @@ impl CdcGame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn new_game() -> CdcGame {
+        CdcGame::new(731.0, EngineModel::Light, EngineModel::Lightning)
+    }
+
+    #[test]
+    fn custom_opening_preserves_hidden_pieces_and_counts_on_undo() {
+        let mut game = new_game();
+        let cannon = piece(RED, CANNON);
+        let horse = piece(BLACK, HORSE);
+        let king = piece(BLACK, KING);
+        let mut layout = [EMPTY; NSQ];
+        layout[0] = cannon;
+        layout[3] = 16 + horse;
+        layout[7] = king;
+        assert!(game.configure(&layout, RED, 49, true));
+        assert!(game.assigned());
+        assert_eq!(game.cells()[3], HIDDEN);
+        assert_eq!(game.pool()[horse as usize], 1);
+        assert_eq!(game.captured()[horse as usize], 1);
+        assert_eq!(game.play(0, 7), king);
+        assert_eq!(game.nocap(), 0);
+        assert_eq!(game.outcome(), -1); // 黑方尚有未翻的馬
+        assert_eq!(game.play(3, 3), horse);
+        assert_eq!(game.pool()[horse as usize], 0);
+        game.undo(2);
+        assert_eq!((game.ply(), game.side(), game.nocap(), game.draw_plies()), (0, RED, 49, 50));
+        assert_eq!(game.captured()[king as usize], 0);
+        assert_eq!(game.play(3, 3), horse);
+        assert_eq!(game.nocap(), 0);
+        assert_eq!(game.side(), BLACK); // 已指定陣營，翻子不重新分色
+    }
+
+    #[test]
+    fn rejects_malformed_openings_without_replacing_the_game() {
+        let mut game = new_game();
+        let mut layout = [EMPTY; NSQ];
+        layout[0] = piece(RED, KING);
+        assert!(!game.configure(&layout, RED, 0, false));
+        layout[1] = piece(BLACK, PAWN);
+        assert!(!game.configure(&layout[..31], RED, 0, false));
+        assert!(!game.configure(&layout, 2, 0, false));
+        assert!(!game.configure(&layout, RED, 50, true));
+        assert!(!game.configure(&layout, RED, 60, false));
+        for invalid in [HIDDEN, 16 + piece(RED, KING), 30, 255] {
+            layout[2] = invalid;
+            assert!(!game.configure(&layout, RED, 0, false));
+        }
+        assert!(!game.assigned());
+        assert_eq!(game.draw_plies(), 60);
+        assert!(game.configure(&[], RED, 0, true));
+        assert_eq!(game.draw_plies(), 50);
+        assert_eq!(game.play(0, 0), new_game().play(0, 0));
+        game.undo(1);
+        assert!(!game.assigned());
+        assert_eq!(game.draw_plies(), 50);
+    }
+
+    #[test]
+    fn repetition_only_ends_a_standard_game() {
+        let mut layout = [EMPTY; NSQ];
+        layout[0] = piece(RED, CHARIOT);
+        layout[9] = piece(BLACK, HORSE);
+        let cycle = [(0, 1), (9, 8), (1, 0), (8, 9)];
+        for (free, quiet, plies, reason) in [
+            (false, 0, 8, "repetition"),
+            (false, 58, 2, "no_progress"),
+            (true, 0, 50, "no_progress"),
+        ] {
+            let mut game = new_game();
+            assert!(game.configure(&layout, RED, quiet, free));
+            for i in 0..plies {
+                assert_eq!(game.outcome(), -1);
+                let (from, to) = cycle[i % cycle.len()];
+                assert_eq!(game.play(from, to), EMPTY);
+            }
+            assert_eq!(game.outcome(), 2);
+            assert_eq!(game.outcome_reason(), reason);
+            assert!(game.legal_moves().is_empty());
+            let (from, to) = cycle[plies % cycle.len()];
+            assert_eq!(game.play(from, to), 255);
+            let history = game.history_json();
+            game.undo(1);
+            assert_eq!(game.outcome(), -1);
+            let (from, to) = cycle[(plies - 1) % cycle.len()];
+            assert!(game.legal_moves().contains(&Move { from, to }.encode()));
+            assert_eq!(game.play(from, to), EMPTY);
+            assert_eq!(game.history_json(), history);
+            assert_eq!(game.outcome(), 2);
+            assert_eq!(game.outcome_reason(), reason);
+            assert!(game.legal_moves().is_empty());
+        }
+    }
+
+    #[test]
+    fn search_respects_the_custom_clock_without_prior_history() {
+        let mut layout = [EMPTY; NSQ];
+        layout[0] = piece(RED, ADVISOR);
+        layout[31] = piece(BLACK, PAWN);
+        for (free, quiet) in [(false, 58), (true, 49)] {
+            let mut game = new_game();
+            assert!(game.configure(&layout, RED, quiet, free));
+            let mut brain = Brain::new(731, 12);
+            brain.searcher.cfg.max_depth = 3;
+            let d = brain.decide(&game.game, 100.0);
+            assert_eq!(d.score, -brain.searcher.cfg.contempt);
+            assert_eq!(game.play(d.mv.from, d.mv.to), EMPTY);
+            if !free {
+                assert_eq!(game.outcome(), -1);
+                assert_eq!(game.play(31, 30), EMPTY);
+            }
+            assert_eq!(game.outcome_reason(), "no_progress");
+        }
+    }
 
     #[test]
     fn model_slots_match_original_and_learned_search() {

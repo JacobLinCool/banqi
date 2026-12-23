@@ -160,6 +160,7 @@ impl Brain {
             return Decision { mv: m, score: 0, depth: 0, nodes: 0, time_ms: 0.0, pv: vec![m], experts, candidates: vec![] };
         }
         self.searcher.cfg.time_ms = time_ms;
+        self.searcher.draw_rule = game.draw_rule;
         let r = self.searcher.think(pos, &game.history);
         let best_score = r.score;
         // 候選：精確分數且與最佳差距在容許範圍內

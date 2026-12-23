@@ -324,9 +324,21 @@ small {
 .caps {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px;
+  gap: 5px;
   min-height: 24px;
   align-items: center;
+}
+
+.capture-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.capture-group small {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
 }
 
 /* ───────── board ───────── */
@@ -1460,4 +1472,163 @@ dialog .actions.secondary .btn {
   .log {
     grid-template-columns: 1fr;
   }
+}
+
+/* 棋局操作與本機存檔 */
+.top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+.game-tools {
+  display: flex;
+  gap: 8px;
+}
+.game-tools .btn {
+  background: var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  gap: 7px;
+  padding: 9px 13px;
+  font-size: 0.9rem;
+}
+.game-tools svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.game-tools .btn:hover {
+  border-color: var(--accent);
+}
+body[data-mode="local"] .engine-only,
+body[data-mode="ai"] #btn-undo {
+  display: none;
+}
+#h-log .link {
+  padding: 2px 0 2px 14px;
+}
+.link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.caps:not(:empty)::before {
+  content: attr(data-label);
+  font-size: .8rem;
+  color: var(--muted);
+  margin-right: 4px;
+}
+#btn-retry {
+  flex: 1.4;
+  padding-inline: 6px;
+  white-space: nowrap;
+}
+@media (max-width: 420px), (orientation: landscape) and (max-height: 520px) {
+  .caps {
+    gap: 4px;
+  }
+  .caps .piece.mini {
+    width: 21px;
+    font-size: 12px;
+  }
+  .capture-group {
+    gap: 1px;
+  }
+  .capture-group small {
+    font-size: 0.68rem;
+  }
+}
+.save-dialog {
+  text-align: left;
+  width: min(460px, calc(100vw - 24px));
+  padding: 20px;
+}
+.save-dialog h2 {
+  margin: 0 0 6px;
+  font-size: 1.2rem;
+}
+.save-dialog .muted {
+  font-size: 0.85rem;
+}
+.save-dialog input {
+  display: block;
+  width: 100%;
+  margin: 10px 0 18px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.save-dialog input:focus {
+  outline: 2px solid var(--gold);
+}
+.save-dialog > .btn {
+  width: 100%;
+}
+.save-list {
+  max-height: 55dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin-bottom: 12px;
+}
+.save-list section {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.save-list .actions {
+  margin-top: 8px;
+}
+.save-list .link {
+  margin-right: auto;
+  padding-right: 10px;
+  font-size: .85rem;
+}
+.save-list .btn {
+  flex: 0 auto;
+  font-size: .88rem;
+  padding: 6px 12px;
+}
+@media (max-width: 610px) {
+  .top {
+    padding-top: 12px;
+    gap: 10px;
+  }
+  .game-tools {
+    width: 100%;
+    gap: 6px;
+  }
+  .game-tools .btn {
+    font-size: .83rem;
+    padding: 8px 2px;
+    gap: 4px;
+  }
+  .game-tools svg {
+    width: 15px;
+  }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  body {
+    display: flex;
+    flex-direction: column;
+  }
+  .layout {
+    width: 100%;
+    display: contents;
+  }
+  .play, .side {
+    padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+  }
+  .play { order: -1; }
+  .top {
+    padding: 6px 0;
+  }
+  .top .brand { display: none; }
 }
