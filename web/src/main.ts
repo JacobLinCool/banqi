@@ -47,7 +47,7 @@ interface Settings {
 }
 const SETTINGS_KEY = "cdc-settings";
 const settings: Settings = {
-  mode: "local",
+  mode: "human",
   first: "human",
   freeChase: false,
   time: 2000,
