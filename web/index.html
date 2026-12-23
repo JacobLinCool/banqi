@@ -43,7 +43,7 @@
         "gamePlatform": "Web browser",
         "applicationCategory": "GameApplication",
         "operatingSystem": "Any",
-        "playMode": "SinglePlayer",
+        "playMode": ["SinglePlayer", "MultiPlayer"],
         "isAccessibleForFree": true,
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "TWD" },
         "author": { "@type": "Person", "name": "JacobLinCool", "url": "https://github.com/JacobLinCool" },
@@ -58,7 +58,7 @@
     <meta name="apple-mobile-web-app-title" content="暗棋" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
-    <title>台灣暗棋｜線上與 AI 對弈</title>
+    <title>台灣暗棋｜雙人對戰、AI 對弈與殘局編輯</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23f3e4c4' stroke='%23b8231b' stroke-width='4'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle' fill='%23b8231b' font-family='serif'%3E帥%3C/text%3E%3C/svg%3E" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -73,8 +73,22 @@
         <span class="seal" aria-hidden="true">暗</span>
         <div>
           <h1>台灣暗棋</h1>
-          <p id="subtitle">與電腦對弈</p>
+          <p id="subtitle">雙人對戰</p>
         </div>
+      </div>
+      <div class="game-tools" aria-label="棋局操作">
+        <button class="btn" type="button" id="btn-editor">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16-1 5 5-1L21 7l-4-4L4 16Zm10-10 4 4M13 21h8"/></svg>
+          殘局編輯
+        </button>
+        <button class="btn" type="button" id="btn-save">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h12l5 5v12q0 1-1 1H4q-1 0-1-1V4q0-1 1-1Zm3 0v6h9V3M7 21v-8h10v8"/></svg>
+          儲存棋局
+        </button>
+        <button class="btn" type="button" id="btn-load">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 18V5a1 1 0 0 1 1-1h6l2 3h9v3M2 19l3-8h17l-3 9H3Z"/></svg>
+          載入棋局
+        </button>
       </div>
     </header>
 
@@ -142,6 +156,7 @@
           <div class="field no-replay">
             <span class="label">模式</span>
             <div class="seg" id="opt-mode">
+              <label><input type="radio" name="mode" value="local" /><span>雙人對戰</span></label>
               <label><input type="radio" name="mode" value="human" /><span>人機對弈</span></label>
               <label><input type="radio" name="mode" value="ai" /><span>電腦對戰</span></label>
             </div>
@@ -149,9 +164,16 @@
           <div class="field no-replay">
             <span class="label">先手 <small>（下一局生效）</small></span>
             <div class="seg" id="opt-first">
-              <label><input type="radio" name="first" value="human" /><span data-label-human="玩家先" data-label-ai="A 先">玩家先</span></label>
-              <label><input type="radio" name="first" value="ai" /><span data-label-human="電腦先" data-label-ai="B 先">電腦先</span></label>
+              <label><input type="radio" name="first" value="human" /><span data-label-local="玩家一" data-label-human="玩家先" data-label-ai="A 先">玩家先</span></label>
+              <label><input type="radio" name="first" value="ai" /><span data-label-local="玩家二" data-label-human="電腦先" data-label-ai="B 先">電腦先</span></label>
               <label><input type="radio" name="first" value="random" /><span>隨機</span></label>
+            </div>
+          </div>
+          <div class="field no-replay">
+            <span class="label">和棋規則 <small>（切換後開新局）</small></span>
+            <div class="seg" id="opt-draw">
+              <label><input type="radio" name="draw" value="tcga" /><span>台灣競賽 · 60 步</span></label>
+              <label><input type="radio" name="draw" value="free" /><span>無限追棋 · 50 步</span></label>
             </div>
           </div>
           <div class="field" data-mode="human">
@@ -204,7 +226,7 @@
               <label><input type="radio" name="timeB" value="10000" /><span>10s</span></label>
             </div>
           </div>
-          <div class="field no-replay">
+          <div class="field no-replay engine-only">
             <label class="label" for="opt-variety">變化度 <output id="variety-out"></output></label>
             <div class="range">
               <span>穩健</span>
@@ -226,7 +248,8 @@
           </label>
           <div class="actions">
             <button class="btn primary" id="btn-new">新局</button>
-            <button class="btn" id="btn-undo" data-mode="human">悔棋</button>
+            <button class="btn" id="btn-retry" type="button" hidden>重試殘局</button>
+            <button class="btn no-replay" id="btn-undo">悔棋</button>
             <button class="btn" id="btn-pause" data-mode="ai">暫停</button>
           </div>
           <div class="field score" data-mode="ai">
@@ -235,7 +258,7 @@
           </div>
         </section>
 
-        <section class="card" aria-labelledby="h-ai">
+        <section class="card engine-only no-replay" aria-labelledby="h-ai">
           <h2 id="h-ai">電腦分析</h2>
           <div id="analysis"><p class="muted">電腦走棋後，這裡會顯示評估與搜尋資訊。</p></div>
         </section>
@@ -254,7 +277,7 @@
         </section>
 
         <section class="card" aria-labelledby="h-log">
-          <h2 id="h-log">棋譜 <button class="link" id="btn-share" type="button">分享這局</button></h2>
+          <h2 id="h-log">棋譜 <button class="link" id="btn-share" type="button">分享這局</button><button class="link no-replay" id="btn-replay" type="button">回放本局</button></h2>
           <ol class="log" id="log"></ol>
         </section>
 
@@ -264,11 +287,15 @@
             <li>4×8 棋盤，32 枚棋子全部蓋著開局。輪到你時可以<b>翻開</b>任一蓋棋，或<b>移動</b>自己的棋子。</li>
             <li>第一位翻子的玩家，執所翻出棋子的顏色。</li>
             <li>棋子每步沿直線走一格到空位；吃子時只能吃相鄰、<b>同級或較低</b>的敵子：帥（將）＞仕（士）＞相（象）＞俥（車）＞傌（馬）＞炮（包）＞兵（卒）。</li>
-            <li>例外：帥（將）不能吃兵（卒），兵（卒）可以吃帥（將）。</li>
+            <li>帥（將）不能吃兵（卒），兵（卒）可以吃帥（將），不能吃炮（包）。蓋住的棋子不能被吃。</li>
             <li>炮（包）必須隔一子（蓋棋也算）跳吃，距離不限，不能直接吃相鄰的子。</li>
-            <li>吃光對方或使對方無子可動即獲勝；連續多步沒有吃子也沒有翻子則判和。</li>
+            <li>吃光對方或使對方無子可動即獲勝。雙方各走一手共計兩步，吃子或翻子後重新計算。</li>
+            <li>「無限追棋」不限制重複局面，連續 50 步未吃子、未翻子判和。「台灣競賽」則為連續 60 步，或同一盤面且輪到同一方走棋出現三次判和。</li>
+            <li>雙人對戰時共用一台裝置，依金框提示輪流操作。編輯殘局時可指定先走的顏色，未放入的棋子視為已被吃掉。</li>
+            <li>「重試殘局」會還原開局時的棋子、暗子位置與步數。「新局」會重新發牌。</li>
+            <li>「儲存棋局」會保存到目前這一步，請用同一台裝置、同一個瀏覽器載入。分享連結可還原暗子位置，建議對局結束後再分享。</li>
             <li>支援 <a href="https://github.com/webmachinelearning/webmcp" rel="noopener">WebMCP</a>：瀏覽器裡的 AI 助理可以讀取棋局、請引擎建議著法並代你下棋。</li>
-            <li>「分享這局」會產生連結，打開就能回放整盤棋：可逐步播放、拖動進度、點棋譜跳到任一步，也能從任一步接手與電腦對弈。</li>
+            <li>點「回放本局」或打開分享連結可查看整盤棋。點倍速可調整速度，也可拖動進度、點棋譜跳到任一步，或從該步接手續下。</li>
             <li>可選 Light（經典評估）或 Lightning（學習評估）。「電腦對戰」中 A、B 可各自選擇版本與思考時間，使用獨立的搜尋表；支援暫停與連續對局。切換版本會開新局並重設戰績。</li>
             <li>操作：點蓋棋翻開；點自己的棋子選取，再點標示的位置移動或吃子。可用「悔棋」退回你上一步。</li>
           </ul>
@@ -287,6 +314,7 @@
         </div>
         <div class="actions secondary">
           <button class="btn" value="replay">回放本局</button>
+          <button class="btn" value="save">儲存棋局</button>
           <button class="btn" value="share">分享棋局</button>
         </div>
       </form>

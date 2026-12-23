@@ -34,12 +34,14 @@ function snapshot(g: CdcGame): Snapshot {
 }
 
 function handle(req: Request): { state: Snapshot; analysis?: Analysis } {
-  if (req.type === "new" || req.type === "load") {
+  if (req.type === "load") {
     const next = new CdcGame(req.seed, wasmModel(req.models[0]), wasmModel(req.models[1]));
     try {
-      if (req.type === "load")
-        for (const [i, m] of req.moves.entries())
-          if (next.play(m & 31, (m >> 5) & 31) === 255) throw new Error(`第 ${i + 1} 步不合法`);
+      const p = req.position;
+      if ((p || req.freeChase) && !next.configure(Uint8Array.from(p?.layout ?? []), p?.side ?? 0, p?.quiet ?? 0, !!req.freeChase))
+        throw new Error("殘局的棋子或和棋計數無效");
+      for (const [i, m] of req.moves.entries())
+        if (next.play(m & 31, (m >> 5) & 31) === 255) throw new Error(`第 ${i + 1} 步不合法`);
     } catch (err) {
       next.free();
       throw err;

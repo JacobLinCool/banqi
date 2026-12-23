@@ -1,4 +1,5 @@
 // Types and helpers shared by the UI thread and the engine worker.
+import type { GameRecord } from "./replay";
 
 export const FACE_DOWN = 14;
 export const EMPTY = 15;
@@ -48,9 +49,8 @@ export interface Analysis {
 }
 
 export type Request =
-  | { type: "new"; seed: number; models: EngineModels }
-  /** 以種子開局並依序走完 moves（編碼 from | to << 5）；用於回放與從回放接手 */
-  | { type: "load"; seed: number; moves: number[]; models: EngineModels }
+  /** 新局、讀檔與回放共用同一條路徑，從種子或殘局重建所有著法。 */
+  | ({ type: "load" } & Pick<GameRecord, "seed" | "models" | "moves" | "position" | "freeChase">)
   | { type: "play"; from: number; to: number }
   | { type: "think"; slot: 0 | 1; timeMs: number; variety: number }
   /** 只思考、不落子（給玩家的建議著法） */

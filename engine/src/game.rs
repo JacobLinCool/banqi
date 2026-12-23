@@ -38,6 +38,21 @@ pub enum Outcome {
     Draw,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawRule {
+    Standard,
+    FreeChase,
+}
+
+impl DrawRule {
+    pub fn plies(self) -> u16 {
+        match self {
+            Self::Standard => DRAW_PLIES,
+            Self::FreeChase => 50,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Game {
     pub layout: [u8; NSQ],
@@ -45,6 +60,7 @@ pub struct Game {
     pub history: Vec<u64>,
     pub moves: Vec<(Move, u8)>, // 著法與（翻子時）翻出的棋子 / 吃到的棋子
     pub captured: [u8; 14],
+    pub draw_rule: DrawRule,
 }
 
 impl Game {
@@ -65,7 +81,35 @@ impl Game {
         layout.copy_from_slice(&bag);
         let pos = Pos::new();
         let h = pos.hash;
-        Game { layout, pos, history: vec![h], moves: vec![], captured: [0; 14] }
+        Game { layout, pos, history: vec![h], moves: vec![], captured: [0; 14], draw_rule: DrawRule::Standard }
+    }
+
+    /// 編輯殘局：0..=13 是明子，15 是空格，16..=29 是蓋住的實際棋子。
+    /// 只有 Game 保留暗子的真實位置；搜尋收到的 Pos 只有盤面與剩餘子數。
+    pub fn from_layout(input: &[u8], side: u8, quiet: u16, draw_rule: DrawRule) -> Option<Game> {
+        if input.len() != NSQ || side > BLACK || quiet >= draw_rule.plies() {
+            return None;
+        }
+        let mut cells = [EMPTY; NSQ];
+        let mut layout = [EMPTY; NSQ];
+        let mut captured = std::array::from_fn(|i| INIT_COUNT[i % 7]);
+        for (sq, &value) in input.iter().enumerate() {
+            let (cell, piece) = match value {
+                EMPTY => continue,
+                0..=13 => (value, value),
+                16..=29 => (HIDDEN, value - 16),
+                _ => return None,
+            };
+            let left = &mut captured[piece as usize];
+            *left = left.checked_sub(1)?;
+            cells[sq] = cell;
+            layout[sq] = piece;
+        }
+        let pos = Pos::from_parts(cells, captured, side, true, quiet);
+        if pos.alive_color(RED) == 0 || pos.alive_color(BLACK) == 0 {
+            return None;
+        }
+        Some(Game { layout, history: vec![pos.hash], pos, moves: vec![], captured, draw_rule })
     }
 
     pub fn legal(&self) -> Vec<Move> {
@@ -108,10 +152,10 @@ impl Game {
         if pos.alive_color(pos.side) == 0 || !pos.has_moves() {
             return Outcome::Win(pos.side ^ 1);
         }
-        if pos.nocap >= DRAW_PLIES {
+        if pos.nocap >= self.draw_rule.plies() {
             return Outcome::Draw;
         }
-        if self.repetition_count() >= 3 {
+        if self.draw_rule == DrawRule::Standard && self.repetition_count() >= 3 {
             return Outcome::Draw;
         }
         Outcome::Ongoing

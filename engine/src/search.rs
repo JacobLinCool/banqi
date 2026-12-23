@@ -2,6 +2,7 @@
 
 use crate::board::*;
 use crate::eval::*;
+use crate::game::DrawRule;
 use crate::tb::{Probe, Tablebase};
 
 pub const TB_WIN: i32 = 20000;
@@ -103,6 +104,7 @@ pub enum LearnedEval {
 
 pub struct Searcher {
     evaluator: Option<LearnedEval>,
+    pub draw_rule: DrawRule,
     pub params: Params,
     pub cfg: SearchConfig,
     tt: Vec<TTEntry>,
@@ -140,6 +142,7 @@ impl Searcher {
         let n = 1usize << tt_bits;
         Searcher {
             evaluator: None,
+            draw_rule: DrawRule::Standard,
             params,
             cfg,
             tt: vec![TTEntry::default(); n],
@@ -166,6 +169,15 @@ impl Searcher {
     }
 
     fn evaluate(&self, pos: &Pos) -> i32 {
+        // 評估模型以 60 步為尺度訓練，依本局規則換算剩餘比例。
+        let mut adjusted;
+        let pos = if self.draw_rule != DrawRule::Standard && pos.nocap != 0 {
+            adjusted = pos.clone();
+            adjusted.nocap = pos.nocap * DRAW_PLIES / self.draw_rule.plies();
+            &adjusted
+        } else {
+            pos
+        };
         match &self.evaluator {
             Some(LearnedEval::Expanded(model)) => model.evaluate(pos),
             Some(LearnedEval::Structured(model)) => model.evaluate(pos),
@@ -216,9 +228,18 @@ impl Searcher {
         }
     }
 
+    fn tt_key(&self, pos: &Pos) -> u64 {
+        // 自由追棋會反覆經過相同局面，避免套用和棋倒數不同的舊分數。
+        match self.draw_rule {
+            DrawRule::Standard => pos.hash,
+            DrawRule::FreeChase => pos.hash ^ 0x9E37_79B9_7F4A_7C15u64.wrapping_mul(pos.nocap as u64 + 1),
+        }
+    }
+
     fn is_repetition(&self, pos: &Pos) -> bool {
         let n = self.path.len();
-        let lim = (pos.nocap as usize).min(n);
+        // 自訂殘局可能設定非零倒數，但沒有編輯前的棋譜。
+        let lim = (pos.nocap as usize).min(n.saturating_sub(1));
         // path 最後一個元素就是 pos 本身
         let mut i = 2;
         while i <= lim {
@@ -398,15 +419,16 @@ impl Searcher {
         if ply >= MAXPLY - 2 {
             return self.evaluate(pos);
         }
-        if pos.nocap >= DRAW_PLIES || (ply > 0 && self.is_repetition(pos)) {
-            return self.draw_score(pos);
-        }
-        if pos.alive_color(pos.side) == 0 {
+        let limit = self.draw_rule.plies();
+        if pos.alive_color(pos.side) == 0 || (pos.nocap >= limit && !pos.has_moves()) {
             return -MATE + ply as i32;
+        }
+        if pos.nocap >= limit || (self.draw_rule == DrawRule::Standard && ply > 0 && self.is_repetition(pos)) {
+            return self.draw_score(pos);
         }
         if ply > 0 && self.use_tb && pos.hidden_n == 0 {
             if let Some(p) = self.tb.probe(pos) {
-                let left = (DRAW_PLIES - pos.nocap.min(DRAW_PLIES)) as u8;
+                let left = (limit - pos.nocap) as u8;
                 return match p {
                     Probe::Win(d) if d <= left => TB_WIN - ply as i32 - d as i32,
                     Probe::Loss(d) if d <= left => -(TB_WIN - ply as i32 - d as i32),
@@ -416,7 +438,8 @@ impl Searcher {
         }
         let orig_alpha = alpha;
         let mut tt_mv = Move::NONE;
-        if let Some(e) = self.tt_probe(pos.hash) {
+        let key = self.tt_key(pos);
+        if let Some(e) = self.tt_probe(key) {
             tt_mv = Move::decode(e.mv);
             if e.depth as i32 >= depth && ply > 0 {
                 let mut s = e.score as i32;
@@ -573,7 +596,7 @@ impl Searcher {
         } else {
             3
         };
-        self.tt_store(pos.hash, depth, best, flag, best_mv, ply);
+        self.tt_store(key, depth, best, flag, best_mv, ply);
         best
     }
 
@@ -748,7 +771,10 @@ impl Searcher {
         }
         let mut p = pos.make_move(first);
         for _ in 0..12 {
-            match self.tt_probe(p.hash) {
+            if p.nocap >= self.draw_rule.plies() {
+                break;
+            }
+            match self.tt_probe(self.tt_key(&p)) {
                 Some(e) => {
                     let m = Move::decode(e.mv);
                     if m.is_none() || m.is_flip() {

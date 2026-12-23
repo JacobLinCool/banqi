@@ -1,6 +1,8 @@
 import "./style.css";
 import { Sound } from "./audio";
 import { Engine } from "./engine";
+import { openEditor } from "./editor";
+import { loadDialog, saveDialog } from "./saves";
 import { decodeRecord, type GameRecord, recordUrl, THINK_TIMES } from "./replay";
 import { type Coord, type NewGameOptions, registerWebMcp } from "./webmcp";
 import {
@@ -24,12 +26,13 @@ import {
 
 // ───────────────────────── settings ─────────────────────────
 
-type Mode = "human" | "ai";
+type Mode = GameRecord["mode"];
 /** 人機模式："human" 玩家先、"ai" 電腦先；電腦對戰模式："human" A 先、"ai" B 先 */
 type First = "human" | "ai" | "random";
 interface Settings {
   mode: Mode;
   first: First;
+  freeChase: boolean;
   time: number;
   timeA: number;
   timeB: number;
@@ -44,8 +47,9 @@ interface Settings {
 }
 const SETTINGS_KEY = "cdc-settings";
 const settings: Settings = {
-  mode: "human",
+  mode: "local",
   first: "human",
+  freeChase: false,
   time: 2000,
   timeA: 2000,
   timeB: 2000,
@@ -79,7 +83,10 @@ const saveSettings = () => {
 // 座位：0 = 下方（人機模式的玩家／電腦對戰的 A），1 = 上方（電腦／B）
 type Seat = 0 | 1;
 
-let engine = new Engine();
+let engine: Engine;
+let pendingLoad = 0;
+let inDialog = false;
+let autoRestartPending = false;
 let game = 0; // generation counter; stale replies are dropped
 let state: Snapshot | null = null;
 let mode: Mode = settings.mode; // 本局的模式（設定改變時立即開新局）
@@ -93,6 +100,8 @@ let analysis: { data: Analysis; before: number[]; seat: Seat } | null = null;
 let error = "";
 const score = { a: 0, b: 0, draw: 0 }; // 電腦對戰戰績（以座位計）
 let seed = 0; // 本局的發牌種子（分享用）
+let position: GameRecord["position"];
+let freeChase = false; // 本局固定，讀取舊棋譜時採原版競賽判和
 
 /** 回放中的棋局：full 是整局的著法紀錄，ply 是目前停在第幾步 */
 interface Replay {
@@ -102,6 +111,7 @@ interface Replay {
   ply: number;
   playing: boolean;
   timer: number;
+  returnTo?: GameRecord;
 }
 let replay: Replay | null = null;
 const SPEEDS = [0.5, 1, 2, 4];
@@ -123,19 +133,25 @@ const statusEl = $("#status");
 const overDialog = $<HTMLDialogElement>("#over");
 
 const seatOfPly = (ply: number) => ((ply + firstSeat) % 2) as Seat;
-const isHumanPly = (ply: number) => mode === "human" && seatOfPly(ply) === 0;
+const isHumanPly = (ply: number) => mode === "local" || (mode === "human" && seatOfPly(ply) === 0);
 
 /** 座位名稱（回放時人機對弈的玩家不稱「你」） */
-const seatName = (seat: Seat) => (mode === "ai" ? (seat ? "電腦 B" : "電腦 A") : seat ? "電腦" : replay ? "玩家" : "你");
-const seatModel = (seat: Seat): EngineModel | null => mode === "ai" ? models[seat] : seat === 1 ? models[0] : null;
+const seatName = (seat: Seat) => {
+  if (mode === "local") return seat ? "玩家二" : "玩家一";
+  if (mode === "ai") return seat ? "電腦 B" : "電腦 A";
+  return seat ? "電腦" : replay ? "玩家" : "你";
+};
+const seatModel = (seat: Seat): EngineModel | null =>
+  mode === "ai" ? models[seat] : mode === "human" && seat === 1 ? models[0] : null;
 
 function seatColor(s: Snapshot, seat: Seat): number | null {
-  if (!s.assigned || s.history.length === 0) return null;
-  const first = colorOf(s.history[0].info);
-  return seat === firstSeat ? first : 1 - first;
+  if (!s.assigned) return null;
+  // 自訂局面不必先翻子，第一步也可能是移動或吃子。
+  return seat === seatOfPly(s.ply) ? s.side : 1 - s.side;
 }
 
-const humanColor = (s: Snapshot) => (mode === "human" ? seatColor(s, 0) : null);
+const humanColor = (s: Snapshot) => mode === "local" ? seatColor(s, seatOfPly(s.ply)) :
+  mode === "human" ? seatColor(s, 0) : null;
 
 /** 該座位的思考時間 */
 const seatTime = (seat: Seat) => (mode === "ai" ? (seat ? settings.timeB : settings.timeA) : settings.time);
@@ -236,6 +252,9 @@ function render(animate = false) {
 
 function renderControls(s: Snapshot) {
   ($("#btn-undo") as HTMLButtonElement).disabled = thinking || undoTarget(s) === null;
+  $("#btn-retry").hidden = !position || !!replay;
+  $<HTMLButtonElement>("#btn-retry").disabled = s.ply === 0;
+  $<HTMLButtonElement>("#btn-replay").disabled = s.ply === 0;
   const pause = $<HTMLButtonElement>("#btn-pause");
   pause.textContent = paused ? "繼續" : "暫停";
   pause.disabled = s.outcome !== -1;
@@ -252,7 +271,7 @@ function renderControls(s: Snapshot) {
 function setBar(bar: HTMLElement, seat: Seat, color: number | null, s: Snapshot, toMove: boolean) {
   const human = mode === "human" && seat === 0 && !replay;
   const avatar = $("[data-role=avatar]", bar);
-  avatar.textContent = mode === "ai" ? (seat ? "B" : "A") : seat ? "機" : "人";
+  avatar.textContent = mode === "local" ? (seat ? "2" : "1") : mode === "ai" ? (seat ? "B" : "A") : seat ? "機" : "人";
   avatar.classList.toggle("me", seat === 0);
   $("[data-role=name]", bar).textContent = seatName(seat);
   const model = seatModel(seat);
@@ -268,7 +287,19 @@ function setBar(bar: HTMLElement, seat: Seat, color: number | null, s: Snapshot,
   if (color === null) return;
   // pieces this player has taken = captured pieces of the opposite colour
   const base = (1 - color) * 7;
-  for (let t = 0; t < 7; t++) for (let k = 0; k < s.captured[base + t]; k++) caps.append(pieceEl(base + t, "mini"));
+  let total = 0;
+  for (let p = base; p < base + 7; p++) {
+    const count = s.captured[p];
+    if (!count) continue;
+    total += count;
+    const group = document.createElement("span");
+    group.className = "capture-group";
+    group.title = `${describe(p)} ${count} 枚`;
+    group.append(pieceEl(p, "mini"));
+    if (count > 1) group.append(Object.assign(document.createElement("small"), { textContent: `×${count}` }));
+    caps.append(group);
+  }
+  caps.dataset.label = `已吃 ${total}`;
 }
 
 function statusText(s: Snapshot, hc: number | null): string {
@@ -277,6 +308,12 @@ function statusText(s: Snapshot, hc: number | null): string {
     const last = s.history.at(-1);
     if (!last) return "開局：按播放或 → 開始回放";
     return `第 ${s.ply} 步　${seatName(seatOfPly(s.ply - 1))}　${notate(last)}`;
+  }
+  if (mode === "local") {
+    if (s.outcome !== -1) return s.outcome === 2 ? "和局" : `${winnerLabel(s)}獲勝`;
+    const who = seatName(seatOfPly(s.ply));
+    if (!s.assigned) return `${who}先手，翻開任一棋子決定顏色`;
+    return `輪到${who}（${COLOR_NAMES[s.side]}）${selected === null ? "" : "，請選擇落點"}`;
   }
   if (mode === "ai") {
     if (s.outcome !== -1) return s.outcome === 2 ? "和局" : `${winnerLabel(s)}獲勝`;
@@ -316,13 +353,13 @@ function renderLog(s: Snapshot) {
   // 回放時列出整局，目前這步高亮、之後的淡化
   const moves = replay ? replay.full : s.history;
   if (!moves.length) log.innerHTML = `<li class="muted empty">尚未開始</li>`;
-  const first = moves.length ? colorOf(moves[0].info) : 0;
+  const first = position?.side ?? (moves.length ? colorOf(moves[0].info) : 0);
   let current: HTMLElement | null = null;
   moves.forEach((h: HistoryEntry, i) => {
     const mover = i % 2 === 0 ? first : 1 - first; // colours alternate from the first flip
     const li = document.createElement("li");
     li.innerHTML = `<span class="n">${i + 1}</span><span class="dot ${mover ? "black" : "red"}"></span><span class="who">${
-      mode === "ai" ? (seatOfPly(i) ? "B" : "A") : isHumanPly(i) ? (replay ? "玩家" : "你") : "電腦"
+      mode === "ai" ? (seatOfPly(i) ? "B" : "A") : mode === "local" ? (seatOfPly(i) ? "P2" : "P1") : seatName(seatOfPly(i))
     }</span><span class="mv"></span>`;
     $(".mv", li).textContent = notate(h);
     if (replay) {
@@ -478,7 +515,11 @@ function apply(next: Snapshot, animate: boolean) {
   if (replay) return;
   if (mode === "ai" && settings.auto && ended) {
     const gen = game;
-    setTimeout(() => gen === game && settings.auto && !paused && void newGame(), 2500);
+    setTimeout(() => {
+      if (gen !== game || !settings.auto || paused) return;
+      if (inDialog) autoRestartPending = true;
+      else void newGame();
+    }, 2500);
   } else {
     const gen = game;
     setTimeout(() => gen === game && showOver(next), 550);
@@ -501,60 +542,93 @@ function endSound(s: Snapshot) {
 }
 
 /** 結束目前的對局或回放、重設引擎；回傳新的世代編號 */
-function reset(): number {
-  engine.terminate(); // aborts any running search
-  engine = new Engine();
+function reset(next: Engine): number {
+  engine?.terminate(); // aborts any running search
+  engine = next;
+  state = null;
+  inDialog = false;
+  autoRestartPending = false;
   stopReplay();
   thinking = busy = paused = false;
   selected = null;
   analysis = null;
   error = "";
   stopProgress();
-  if (overDialog.open) overDialog.close();
+  if (overDialog.open) overDialog.close("");
   return ++game;
 }
 
-/** 開新局；from 用於從回放的某一步接手（人機對弈，玩家執輪到走的一方） */
-async function newGame(from?: { seed: number; moves: number[]; model: EngineModel }) {
-  const gen = reset();
-  if (location.search) history.replaceState(null, "", location.pathname);
-  if (from) {
-    settings.mode = "human";
-    settings.model = from.model;
-    syncRadio("mode", settings.mode);
-    syncRadio("model", settings.model);
-    relabelFirst();
-    saveSettings();
-  }
-  mode = from ? "human" : settings.mode;
-  models = mode === "ai" ? [settings.modelA, settings.modelB] : [settings.model, settings.model];
-  document.body.dataset.mode = mode;
-  $("#subtitle").textContent = mode === "ai" ? "電腦對戰" : "與電腦對弈";
-  firstSeat = from
-    ? ((from.moves.length % 2) as Seat)
-    : settings.first === "random"
-      ? Math.random() < 0.5
-        ? 0
-        : 1
-      : settings.first === "human"
-        ? 0
-        : 1;
-  seed = from ? from.seed : crypto.getRandomValues(new Uint32Array(1))[0];
-  state = null; // 新局不計入上一局的終局
-  statusEl.textContent = "正在開局…";
-  statusEl.classList.remove("error");
+function opening(mode: Mode = settings.mode): GameRecord {
+  return {
+    mode, seed: crypto.getRandomValues(new Uint32Array(1))[0], moves: [],
+    firstSeat: settings.first === "random" ? Math.random() < 0.5 ? 0 : 1 : settings.first === "human" ? 0 : 1,
+    models: mode === "ai" ? [settings.modelA, settings.modelB] : [settings.model, settings.model],
+    timeA: mode === "ai" ? settings.timeA : settings.time, timeB: settings.timeB,
+    freeChase: settings.freeChase,
+  };
+}
+
+/** 僅在棋譜通過引擎逐步驗證後才換掉原先的對局。 */
+async function loadRecord(record: GameRecord) {
+  const seq = ++pendingLoad;
+  const next = new Engine();
+  let s: Snapshot;
   try {
-    const { state: s } = await engine.call(from ? { type: "load", seed, moves: from.moves, models } : { type: "new", seed, models });
-    if (gen !== game) return;
-    apply(s, false);
-    if (!from) sound.shuffle();
-    maybeAiMove();
+    s = (await next.call({ type: "load", ...record })).state;
   } catch (e) {
-    if (gen !== game) return;
-    error = `引擎錯誤：${(e as Error).message}`;
-    statusEl.textContent = error;
-    statusEl.classList.add("error");
+    next.terminate();
+    if (seq !== pendingLoad) return;
+    const message = `無法載入棋局：${(e as Error).message}`;
+    toast(message);
+    if (!state) {
+      statusEl.textContent = message;
+      statusEl.classList.add("error");
+    }
+    closePanel();
+    return;
   }
+  if (seq !== pendingLoad) {
+    next.terminate();
+    return;
+  }
+  reset(next);
+  ({mode, models, firstSeat, seed, position} = record);
+  freeChase = !!record.freeChase;
+  return s;
+}
+
+function restoreSettings(record: GameRecord) {
+  settings.mode = mode;
+  settings.freeChase = freeChase;
+  if (mode === "ai") {
+    if (settings.modelA !== models[0] || settings.modelB !== models[1]) score.a = score.b = score.draw = 0;
+    [settings.modelA, settings.modelB] = models;
+    settings.timeA = record.timeA;
+    settings.timeB = record.timeB;
+  } else if (mode === "human") {
+    settings.model = models[0];
+    settings.time = record.timeA;
+  }
+  for (const key of ["mode", "model", "modelA", "modelB", "time", "timeA", "timeB"] as const)
+    syncRadio(key, String(settings[key]));
+  syncRadio("draw", freeChase ? "free" : "tcga");
+  relabelFirst();
+  saveSettings();
+}
+
+async function newGame(from?: GameRecord) {
+  const record = from ?? opening();
+  const s = await loadRecord(record);
+  if (!s) return;
+  if (location.search) history.replaceState(null, "", location.pathname);
+  if (from) restoreSettings(from);
+  paused = !!from && mode === "ai";
+  document.body.dataset.mode = mode;
+  const title = { human: "與電腦對弈", local: "雙人對戰", ai: "電腦對戰" }[mode];
+  $("#subtitle").textContent = position ? `${title} · 殘局` : title;
+  apply(s, false);
+  if (!from) sound.shuffle();
+  maybeAiMove();
 }
 
 // ───────────────────────── replay ─────────────────────────
@@ -564,29 +638,22 @@ function stopReplay() {
   replay = null;
 }
 
-/** 載入回放；著法不合法（連結損毀）時改開新局 */
+/** 棋譜無效時保留原本的棋局或回放。 */
 async function startReplay(record: GameRecord, autoplay: boolean) {
-  const gen = reset();
-  mode = record.mode;
-  models = record.models;
-  firstSeat = record.firstSeat;
-  seed = record.seed;
+  const returnTo = replay?.returnTo ?? currentRecord() ?? undefined;
+  const final = await loadRecord(record);
+  if (!final) {
+    if (!state && !engine) void newGame();
+    return false;
+  }
   document.body.dataset.mode = "replay";
   $("#subtitle").textContent = "棋局回放";
-  let final: Snapshot;
-  try {
-    final = (await engine.call({ type: "load", seed, moves: record.moves, models })).state;
-  } catch (e) {
-    if (gen !== game) return;
-    toast(`回放連結無效：${(e as Error).message}`);
-    return void newGame();
-  }
-  if (gen !== game) return;
-  replay = { record, full: final.history, final, ply: 0, playing: false, timer: 0 };
+  const r = replay = { record, full: final.history, final, ply: 0, playing: false, timer: 0, returnTo };
   history.replaceState(null, "", recordUrl(record));
-  state = null;
   await seek(0);
-  if (autoplay && record.moves.length) replay.timer = window.setTimeout(() => setPlaying(true), 900);
+  if (replay !== r) return false;
+  if (autoplay && record.moves.length) setPlaying(true);
+  return true;
 }
 
 let seekSeq = 0;
@@ -599,8 +666,21 @@ async function seek(k: number) {
   r.ply = k;
   const seq = ++seekSeq;
   const gen = game;
-  const { state: s } = await engine.call({ type: "load", seed: r.record.seed, moves: r.record.moves.slice(0, k), models: r.record.models });
+  let s: Snapshot;
+  try {
+    s = (await engine.call({ type: "load", ...r.record, moves: r.record.moves.slice(0, k) })).state;
+  } catch (e) {
+    if (gen === game && seq === seekSeq) {
+      setPlaying(false);
+      toast((e as Error).message);
+    }
+    return;
+  }
   if (gen !== game || seq !== seekSeq || replay !== r) return;
+  if (k === r.record.moves.length) {
+    clearTimeout(r.timer);
+    r.playing = false;
+  }
   apply(s, step);
 }
 
@@ -617,7 +697,7 @@ function setPlaying(on: boolean) {
       void seek(r.ply + 1);
       r.timer = window.setTimeout(tick, 900 / speed);
     };
-    r.timer = window.setTimeout(tick, r.ply === 0 ? 400 : 900 / speed);
+    r.timer = window.setTimeout(tick, 900 / speed);
   }
   if (state) render();
 }
@@ -640,18 +720,20 @@ function renderReplay(s: Snapshot) {
   const t = (ms: number) => `${ms / 1000}s`;
   const who = r.record.mode === "ai"
     ? `電腦對戰（A ${ENGINE_NAMES[models[0]]} ${t(r.record.timeA)}・B ${ENGINE_NAMES[models[1]]} ${t(r.record.timeB)}）`
-    : `人機對弈（${ENGINE_NAMES[models[0]]} ${t(r.record.timeA)}）`;
+    : mode === "local" ? "雙人對戰" : `人機對弈（${ENGINE_NAMES[models[0]]} ${t(r.record.timeA)}）`;
   const o = r.final.outcome;
   const result = o === -1 ? "未下完" : o === 2 ? "和局" : `${COLOR_NAMES[o]}方勝`;
-  $("#replay-meta").textContent = `${who}・共 ${n} 步・${result}`;
+  $("#replay-meta").textContent = `${who}・第 ${r.ply} / ${n} 步・${result}`;
 }
 
 // ───────────────────────── share ─────────────────────────
 
 function currentRecord(): GameRecord | null {
   if (replay) return replay.record;
-  if (!state || !state.history.length) return null;
+  if (!state) return null;
   return {
+    position,
+    freeChase,
     mode,
     firstSeat,
     timeA: mode === "ai" ? settings.timeA : settings.time,
@@ -694,7 +776,7 @@ function toast(msg: string) {
 
 async function maybeAiMove() {
   const s = state;
-  if (!s || replay || s.outcome !== -1 || isHumanPly(s.ply) || thinking || paused) return;
+  if (!s || replay || inDialog || s.outcome !== -1 || isHumanPly(s.ply) || thinking || paused) return;
   const gen = game;
   const seat = seatOfPly(s.ply);
   const time = seatTime(seat);
@@ -709,6 +791,7 @@ async function maybeAiMove() {
     const reply = await engine.call({ type: "think", slot, timeMs: time, variety: settings.variety });
     const wait = 450 - (performance.now() - started); // let quick moves still feel deliberate
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    while (inDialog && gen === game) await new Promise((resolve) => setTimeout(resolve, 100));
     if (gen !== game) return;
     thinking = false;
     analysis = reply.analysis ? { data: reply.analysis, before, seat } : null;
@@ -747,7 +830,7 @@ async function humanMove(from: number, to: number) {
 
 function onCell(i: number) {
   const s = state;
-  if (!s || replay || thinking || busy || s.outcome !== -1 || !isHumanPly(s.ply)) return;
+  if (!s || replay || inDialog || thinking || busy || s.outcome !== -1 || !isHumanPly(s.ply)) return;
   const moves = s.legal.map(decode);
   if (selected !== null && moves.some((m) => m.from === selected && m.to === i && m.to !== m.from))
     return void humanMove(selected, i);
@@ -790,9 +873,10 @@ function winnerLabel(s: Snapshot) {
 }
 
 function showOver(s: Snapshot) {
-  if (state !== s || overDialog.open) return;
+  if (state !== s || document.querySelector("dialog[open]")) return;
+  overDialog.returnValue = "";
   const mark = $("#over-mark");
-  if (mode === "ai") {
+  if (mode !== "human") {
     // 勝字以勝方顏色呈現
     mark.textContent = s.outcome === 2 ? "和" : "勝";
     mark.className = `over-mark r-${s.outcome === 2 ? "draw" : s.outcome === 0 ? "win" : "lose"}`;
@@ -804,12 +888,14 @@ function showOver(s: Snapshot) {
     mark.className = `over-mark r-${res === "勝" ? "win" : res === "負" ? "lose" : "draw"}`;
     $("#over-title").textContent = res === "勝" ? "恭喜，你贏了！" : res === "負" ? "電腦獲勝" : "和局";
   }
+  const count = position ? `從殘局開始共走了 ${s.ply} 步。` : `共 ${s.ply} 步。`;
   $("#over-text").textContent =
     s.outcome === 2
       ? s.reason === "repetition"
-        ? `同一局面重複出現三次，依規則判和。共 ${s.ply} 步。`
-        : `連續 ${s.drawPlies} 步沒有吃子或翻子，依規則判和。共 ${s.ply} 步。`
-      : `${COLOR_NAMES[s.outcome]}方獲勝：${s.reason === "blocked" ? "對方已無子可動" : "對方的子全被吃光"}。共 ${s.ply} 步。`;
+        ? `同一局面重複出現三次，依規則判和。${count}`
+        : `連續 ${s.drawPlies} 步沒有吃子或翻子，依規則判和。${count}`
+      : `${COLOR_NAMES[s.outcome]}方獲勝，${s.reason === "blocked" ? "對方已無子可動" : "對方的子全被吃光"}。${count}`;
+  $("#over-new").textContent = position && s.ply ? "重試殘局" : "再來一局";
   overDialog.showModal();
 }
 
@@ -836,13 +922,23 @@ function bindRadios(name: string, value: string, onChange: (v: string) => void) 
 }
 const relabelFirst = () => {
   for (const span of document.querySelectorAll<HTMLElement>("#opt-first span"))
-    span.textContent = span.dataset[settings.mode === "ai" ? "labelAi" : "labelHuman"] ?? span.textContent;
+    span.textContent = span.dataset[settings.mode === "local" ? "labelLocal" : settings.mode === "ai" ? "labelAi" : "labelHuman"] ?? span.textContent;
 };
 relabelFirst();
 bindRadios("mode", settings.mode, (v) => {
   settings.mode = v as Mode;
+  syncRadio("draw", settings.freeChase ? "free" : "tcga");
   saveSettings();
   relabelFirst();
+  void newGame();
+});
+bindRadios("draw", settings.freeChase ? "free" : "tcga", (v) => {
+  if (state && (state.ply || position) && state.outcome === -1 && !confirm("切換和棋規則會開新局。確定要放棄目前棋局嗎？")) {
+    syncRadio("draw", freeChase ? "free" : "tcga");
+    return;
+  }
+  settings.freeChase = v === "free";
+  saveSettings();
   void newGame();
 });
 bindRadios("first", settings.first, (v) => {
@@ -884,7 +980,55 @@ variety.addEventListener("input", () => {
   saveSettings();
 });
 
+// 開啟對話框時停在眼前的棋步，取消後再讓電腦繼續。
+function openPanel() {
+  if (!state || busy || inDialog) return false;
+  if (replay) setPlaying(false);
+  inDialog = true;
+  return true;
+}
+
+function closePanel() {
+  inDialog = false;
+  if (autoRestartPending) {
+    autoRestartPending = false;
+    if (settings.auto && !paused) return void newGame();
+  }
+  void maybeAiMove();
+}
+
+function saveCurrent() {
+  const record = currentRecord();
+  if (!state || !record || !openPanel()) return;
+  const current = replay ? { ...record, moves: record.moves.slice(0, state.ply) } : record;
+  saveDialog(current, state.outcome !== -1, closePanel, toast);
+}
+
+$("#btn-save").addEventListener("click", saveCurrent);
+$("#btn-load").addEventListener("click", () => {
+  if (openPanel()) loadDialog((r, watch) => void (watch ? startReplay(r, true) : newGame(r)), closePanel);
+});
+$("#btn-editor").addEventListener("click", () => {
+  if (!state || !openPanel()) return;
+  openEditor({
+    cells: state.cells, pool: state.pool, side: state.side === 1 ? 1 : 0,
+    quiet: state.nocap, freeChase, onClose: closePanel,
+    onStart: (initial, chase, chosen) => {
+      void newGame({ ...opening(chosen), firstSeat: 0, position: initial, freeChase: chase });
+    },
+  });
+});
+$("#btn-replay").addEventListener("click", () => {
+  const record = currentRecord();
+  if (record) void startReplay(record, true);
+});
 $("#btn-new").addEventListener("click", () => void newGame());
+function retryPosition() {
+  const record = currentRecord();
+  if (record?.position && record.moves.length) void newGame({ ...record, moves: [] });
+  else void newGame();
+}
+$("#btn-retry").addEventListener("click", retryPosition);
 const HINT_KEY = "cdc-rotate-hint-dismissed";
 try {
   if (localStorage.getItem(HINT_KEY)) document.body.classList.add("hint-dismissed");
@@ -911,8 +1055,9 @@ $("#btn-reset-score").addEventListener("click", () => {
 });
 overDialog.addEventListener("close", () => {
   const v = overDialog.returnValue;
-  if (v === "new") void newGame();
+  if (v === "new") retryPosition();
   else if (v === "share") void share();
+  else if (v === "save") saveCurrent();
   else if (v === "replay") {
     const r = currentRecord();
     if (r) void startReplay(r, true);
@@ -936,11 +1081,13 @@ $("#rp-speed").addEventListener("click", () => {
   if (replay?.playing) setPlaying(true);
   else if (state) render();
 });
-$("#rp-exit").addEventListener("click", () => void newGame());
+$("#rp-exit").addEventListener("click", () => void newGame(replay?.returnTo));
 $("#rp-takeover").addEventListener("click", () => {
   if (!replay || !state || state.outcome !== -1) return;
-  const model = models[mode === "ai" ? 1 - seatOfPly(replay.ply) : 0];
-  void newGame({ seed: replay.record.seed, moves: replay.record.moves.slice(0, replay.ply), model });
+  const model = models[mode === "ai" ? 1 - seatOfPly(state.ply) : 0];
+  const record = { ...replay.record, moves: replay.record.moves.slice(0, state.ply) };
+  if (mode === "local") void newGame(record);
+  else void newGame({ ...record, mode: "human", firstSeat: (state.ply % 2) as Seat, models: [model, model] });
 });
 
 // 音效設定
@@ -974,7 +1121,7 @@ document.addEventListener("keydown", (e) => {
     selected = null;
     render();
   }
-  if (!replay) return;
+  if (!replay || document.querySelector("dialog[open]")) return;
   const tag = (e.target as HTMLElement).tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
   if (e.key === "ArrowRight") step(replay.ply + 1);
@@ -1032,7 +1179,7 @@ function describeState() {
   const yourTurn = !replay && mode === "human" && s.outcome === -1 && isHumanPly(s.ply) && !thinking;
   const moves = s.legal.map(decode);
   return {
-    mode: replay ? "replay" : mode === "human" ? "human vs computer (you are 你)" : "computer vs computer",
+    mode: replay ? "replay" : mode === "human" ? "human vs computer (you are 你)" : mode === "local" ? "two local players" : "computer vs computer",
     players,
     toMove: s.outcome === -1 ? seatName(seatOfPly(s.ply)) : null,
     yourTurn,
@@ -1050,7 +1197,7 @@ function describeState() {
   };
 }
 
-const RULES = `Taiwanese Chinese Dark Chess (台灣暗棋 / banqi), TCGA computer-games rules:
+const rules = () => `Taiwanese Chinese Dark Chess (台灣暗棋 / banqi), TCGA computer-games rules:
 - 4×8 board, 32 pieces start face-down in random positions. On your turn either flip any face-down piece or move one of your own pieces.
 - The first player to flip takes the colour of the piece they flipped.
 - Every piece (including chariots and horses) moves one square orthogonally to an empty square.
@@ -1058,7 +1205,7 @@ const RULES = `Taiwanese Chinese Dark Chess (台灣暗棋 / banqi), TCGA compute
 - Exceptions: the king cannot capture pawns; pawns can capture the king; pawns cannot capture cannons.
 - Cannons capture by jumping over exactly one piece (face-down pieces count as screens) any distance in a straight line, and may capture any enemy piece; they cannot capture adjacent pieces.
 - Face-down pieces cannot be captured.
-- You win when the opponent has no pieces left or no legal move. ${60} consecutive plies without a flip or capture is a draw, as is the same position occurring three times.`;
+- You win when the opponent has no pieces left or no legal move. ${freeChase ? 50 : 60} consecutive plies without a flip or capture is a draw. ${freeChase ? "Chasing and repetition are allowed." : "Three occurrences of the same position with the same player to move also draw."}`;
 
 function syncRadio(name: string, value: string) {
   for (const input of document.querySelectorAll<HTMLInputElement>(`input[name=${name}]`)) input.checked = input.value === value;
@@ -1066,11 +1213,11 @@ function syncRadio(name: string, value: string) {
 
 const agentApi = {
   describe: describeState,
-  rules: () => RULES,
+  rules,
   async play(m: Coord) {
     if (!state) throw new Error("The game is still loading.");
     if (replay) throw new Error("A replay is being viewed. Call new_game to play (or take over from the page).");
-    if (mode !== "human") throw new Error('The page is in computer-vs-computer mode. Call new_game with mode "human" to play.');
+    if (mode !== "human") throw new Error('The page is not in human-vs-computer mode. Call new_game with mode "human" to play.');
     await waitIdle();
     const s = state;
     if (s.outcome !== -1) throw new Error(`The game is over (${outcomeText(s)}). Call new_game to play again.`);
@@ -1120,6 +1267,7 @@ const agentApi = {
       }
     }
     if (o.mode) settings.mode = o.mode;
+    syncRadio("draw", settings.freeChase ? "free" : "tcga");
     if (o.first) settings.first = o.first === "you" ? "human" : o.first === "engine" ? "ai" : "random";
     if (o.thinkTimeMs !== undefined) {
       const t = THINK_TIMES.reduce((a, b) => (Math.abs(b - o.thinkTimeMs!) < Math.abs(a - o.thinkTimeMs!) ? b : a));
@@ -1157,8 +1305,7 @@ const agentApi = {
     }
     const rec = decodeRecord(code);
     if (!rec) throw new Error("Invalid replay link.");
-    await startReplay(rec, false);
-    if (!replay) throw new Error("The replay contains an illegal move.");
+    if (!await startReplay(rec, false)) throw new Error("The replay could not be loaded.");
     return describeState();
   },
   async replayGoto(ply: number) {

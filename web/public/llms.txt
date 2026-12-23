@@ -1,18 +1,20 @@
 # 台灣暗棋 (Taiwanese Chinese Dark Chess / Banqi)
 
-> A free web app for playing Taiwanese Chinese Dark Chess (暗棋) against a strong engine that runs entirely in the browser (Rust compiled to WebAssembly), or watching two engines play each other. Installable as a PWA and playable offline. Interface language: Traditional Chinese (zh-Hant-TW).
+> A free web app for playing Taiwanese Chinese Dark Chess (暗棋) with another player on the same device, playing against a local engine (Rust compiled to WebAssembly), or watching two engines play. Installable as a PWA and playable offline. The interface uses Traditional Chinese (zh-Hant-TW).
 
 ## Play
 
-- [Play in the browser](https://jacoblincool.github.io/banqi/): human vs computer, or computer vs computer.
+- [Play in the browser](https://jacoblincool.github.io/banqi/). In 雙人對戰, two players take turns on one device. Each player's bar shows their captures.
+- Select 殘局編輯 to place face-up and face-down pieces, choose the starting colour and no-progress count, and play with another person or against the engine. Omitted pieces count as captured. 帶入本局 randomly redistributes the remaining hidden pieces.
 - Engines: Light uses the original evaluator; Lightning uses the 499-parameter learned structured evaluator. Both run locally with the same search and tablebases. Each computer can select its own version; changing versions starts a new game and clears the session score. Selections persist in the browser and are recorded in shared replays.
-- Replays: a whole game is encoded in the `?r=` query string (deal seed + moves). Opening such a link replays the game move by move, and any position can be taken over to continue against the engine.
+- Use 儲存棋局 to save named games in this site's localStorage and 載入棋局 to resume or replay one in the same browser. Saving during replay keeps the moves up to the displayed position.
+- Use 回放本局 to replay at 0.5×, 1×, 2× or 4×, jump to a move or take over before the game ends. A shared `?r=` link encodes the deal seed or edited layout, game settings and full move list. Anyone with the link can reconstruct hidden pieces, so avoid sharing unfinished games when secrecy matters.
 
 ## For AI agents (WebMCP)
 
 The page registers WebMCP tools via `document.modelContext.registerTool` (falls back to `navigator.modelContext`) so a browser AI assistant can read and play:
 
-- `get_game_state`: board (ranks 4→1, files a–h), whose turn, your colour, legal moves, hidden and captured pieces, no-progress counter, history, result
+- `get_game_state` reports the board (ranks 4→1, files a–h), turn, colours, hidden and captured counts by piece type, no-progress counter, history and result. Hidden squares show ■. Legal moves are listed only on the human's turn in human vs computer mode.
 - `get_rules`: the full rules
 - `make_move` `{ move }`: play for the human side ("flip c2", "c2-c3", "c3xd3") and wait for the computer's reply
 - `suggest_move` `{ thinkTimeMs? }`: the engine's best move for you, without playing it
@@ -21,12 +23,16 @@ The page registers WebMCP tools via `document.modelContext.registerTool` (falls 
 
 Pieces: red 帥仕相俥傌炮兵, black 將士象車馬包卒 (king → pawn). Squares: a1 is bottom-left, h4 top-right.
 
-## Rules (TCGA)
+Use `new_game` with `mode: "human"` to play through WebMCP. The page handles same-device multiplayer, position editing, draw-rule selection and named saves. Use `get_rules` to check the active draw rule.
 
-- 4×8 board, 32 face-down pieces. Flip any face-down piece or move one of your own pieces one step orthogonally. The first flip decides your colour.
+## Rules
+
+- A regular game starts with 32 face-down pieces on a 4×8 board. The first flip decides your colour. Edited positions start with assigned colours. Flip any face-down piece or move one of your own pieces one step orthogonally.
 - Capture adjacent enemies of equal or lower rank; the king cannot capture pawns, pawns can capture the king, pawns cannot capture cannons.
 - Cannons capture by jumping exactly one screen (face-down pieces count) at any distance, and cannot capture adjacent pieces.
-- Win by capturing everything or leaving the opponent without a legal move. 60 plies without flip or capture, or threefold repetition, is a draw.
+- Win by capturing everything or leaving the opponent without a legal move. A flip or capture resets the no-progress counter.
+- 台灣競賽 (TCGA) draws after 60 plies without progress or three occurrences of the same position with the same side to move.
+- 無限追棋 allows repetition and draws after 50 plies without progress.
 
 ## Source
 
